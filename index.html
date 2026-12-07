@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1d4ed8">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg">
+<link rel="apple-touch-icon" href="icon.svg">
+<title>Cash Radar</title>
+<style>
+:root{--bg:#f3f5f9;--card:#fff;--ink:#14202b;--mut:#64748b;--acc:#1d4ed8;--line:#dde3ea;--neg:#b91c1c;--pos:#15803d;--warn:#b45309}
+@media (prefers-color-scheme:dark){:root{--bg:#0d131a;--card:#16202b;--ink:#e6edf3;--mut:#93a4b5;--line:#2a3743;--acc:#60a5fa;--neg:#f87171;--pos:#4ade80;--warn:#fbbf24}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding-bottom:84px}
+header{background:linear-gradient(135deg,#1d4ed8,#1e3a8a);color:#fff;padding:14px 16px;padding-top:max(14px,env(safe-area-inset-top))}
+header h1{margin:0;font-size:20px}header small{opacity:.85}
+nav{display:flex;position:fixed;bottom:0;left:0;right:0;background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+nav button{flex:1;background:none;border:0;padding:11px 2px;font-size:12px;color:var(--mut)}
+nav button.on{color:var(--acc);font-weight:700}
+main{max-width:640px;margin:0 auto;padding:12px 16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+.big{font-size:30px;font-weight:800}.mut{color:var(--mut);font-size:13px}
+.neg{color:var(--neg)}.pos{color:var(--pos)}.warn{color:var(--warn)}
+label{display:block;font-size:13px;color:var(--mut);margin:10px 0 4px}
+input,select,textarea{width:100%;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);font-size:16px}
+button.pri{width:100%;padding:14px;border:0;border-radius:12px;background:var(--acc);color:#fff;font-size:17px;font-weight:700;margin-top:12px}
+button.sec{padding:10px 14px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink);font-size:14px}
+.row{display:flex;gap:10px}.row>*{flex:1}
+.li{display:flex;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid var(--line)}
+.li:last-child{border-bottom:0}.li .t{min-width:0}.li .t div{overflow:hidden;text-overflow:ellipsis}
+.tag{font-size:11px;padding:2px 8px;border-radius:999px;background:var(--bg);color:var(--mut);margin-left:6px}
+.sal{display:flex;gap:8px}.sal>div{flex:1;background:var(--bg);border-radius:10px;padding:8px;text-align:center}
+.sal b{display:block;font-size:17px}
+svg{width:100%;height:auto;display:block}
+.hide{display:none}
+</style>
+</head>
+<body>
+<header><h1>📡 Cash Radar</h1><small id="sub">Maury Automation</small></header>
+<main id="v"></main>
+<nav>
+ <button data-v="oggi" class="on">📍 Oggi</button>
+ <button data-v="piano">📈 Piano</button>
+ <button data-v="scad">📅 Scadenze</button>
+ <button data-v="spese">➕ Spese</button>
+ <button data-v="imp">⚙️</button>
+</nav>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/"/g,"&quot;");
+const E0=n=>n.toLocaleString("it-IT",{style:"currency",currency:"EUR",maximumFractionDigits:0});
+const E2=n=>n.toLocaleString("it-IT",{style:"currency",currency:"EUR"});
+const iso=d=>d.toISOString().slice(0,10);
+const oggiIso=()=>{const d=new Date();d.setMinutes(d.getMinutes()-d.getTimezoneOffset());return iso(d)};
+const aggiungi=(s,n)=>{const d=new Date(s+"T00:00:00Z");d.setUTCDate(d.getUTCDate()+n);return iso(d)};
+const diff=(a,b)=>Math.round((new Date(b+"T00:00:00Z")-new Date(a+"T00:00:00Z"))/864e5);
+const dm=s=>s.slice(8,10)+"/"+s.slice(5,7);
+const dmy=s=>dm(s)+"/"+s.slice(0,4);
+const cl=n=>n<0?"neg":"pos";
+
+/* ---------- archivio sul telefono (IndexedDB) ---------- */
+let db;
+const apriDb=()=>new Promise((ok,ko)=>{const r=indexedDB.open("cashradar_mobile",1);
+ r.onupgradeneeded=()=>r.result.createObjectStore("kv");r.onsuccess=()=>{db=r.result;ok()};r.onerror=()=>ko(r.error)});
+const kvGet=k=>new Promise(ok=>{const q=db.transaction("kv").objectStore("kv").get(k);q.onsuccess=()=>ok(q.result);q.onerror=()=>ok(undefined)});
+const kvSet=(k,v)=>new Promise(ok=>{const q=db.transaction("kv","readwrite").objectStore("kv").put(v,k);q.onsuccess=()=>ok()});
+const kvDel=k=>new Promise(ok=>{const q=db.transaction("kv","readwrite").objectStore("kv").delete(k);q.onsuccess=()=>ok()});
+function imp(){try{return JSON.parse(localStorage.getItem("cr_imp")||"{}")}catch(e){return{}}}
+function salvaImp(o){try{localStorage.setItem("cr_imp",JSON.stringify(o))}catch(e){}}
+
+/* ---------- cifratura (stessa del PC: PBKDF2-SHA256 + AES-256-GCM) ---------- */
+const b64d=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+const b64e=u=>{let s="";for(let i=0;i<u.length;i+=8192)s+=String.fromCharCode.apply(null,u.subarray(i,i+8192));return btoa(s)};
+async function derivaChiave(pw,sale,iter){
+ const base=await crypto.subtle.importKey("raw",new TextEncoder().encode(pw),"PBKDF2",false,["deriveKey"]);
+ return crypto.subtle.deriveKey({name:"PBKDF2",salt:b64d(sale),iterations:iter,hash:"SHA-256"},base,{name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
+}
+async function decifra(testo,key){
+ const o=JSON.parse(testo);
+ const pt=await crypto.subtle.decrypt({name:"AES-GCM",iv:b64d(o.iv)},key,b64d(o.ct));
+ return JSON.parse(new TextDecoder().decode(pt));
+}
+async function cifra(obj,key,sale,iter){
+ const iv=crypto.getRandomValues(new Uint8Array(12));
+ const ct=await crypto.subtle.encrypt({name:"AES-GCM",iv},key,new TextEncoder().encode(JSON.stringify(obj)));
+ return JSON.stringify({v:1,kdf:"PBKDF2-SHA256",iter,salt:sale,iv:b64e(iv),ct:b64e(new Uint8Array(ct))});
+}
+
+/* ---------- stato ---------- */
+const S={dati:null,spese:[],scenario:null,vista:"oggi",grezzo:null};
+
+async function apriPacchetto(testo,pw){
+ let o;try{o=JSON.parse(testo)}catch(e){throw new Error("Questo file non è un pacchetto di Cash Radar.")}
+ if(!o.salt||!o.ct||!o.iv)throw new Error("Questo file non è un pacchetto di Cash Radar.");
+ let key=await kvGet("chiave"),dati=null;
+ if(key&&(await kvGet("sale"))===o.salt){try{dati=await decifra(testo,key)}catch(e){key=null}}else key=null;
+ if(!key){
+  if(!pw)return{serve:true};
+  const k=await derivaChiave(pw,o.salt,o.iter||600000);
+  try{dati=await decifra(testo,k)}catch(e){throw new Error("Password sbagliata.")}
+  await kvSet("chiave",k);await kvSet("sale",o.salt);await kvSet("iter",o.iter||600000);
+ }
+ if(dati.tipo!=="pacchetto")throw new Error("Questo file non è un pacchetto di dati (forse è un file di spese).");
+ await kvSet("pacchetto",testo);
+ S.dati=dati;S.scenario=S.scenario&&dati.scenari[S.scenario]?S.scenario:dati.scenario;
+ return{ok:true};
+}
+
+/* ---------- calcolo del piano ---------- */
+function proietta(){
+ const D=S.dati,ric=new Set(D.ricevute||[]);
+ const ev=D.eventi.map(e=>({...e})).concat((D.scenari[S.scenario]||[]).map(e=>({...e})));
+ const sp=S.spese.filter(s=>!ric.has(s.id)&&D.conti.includes(s.conto)).sort((a,b)=>a.data<b.data?-1:1);
+ for(const s of sp){
+  const d=s.data<D.oggi?D.oggi:s.data;
+  ev.push({d,c:s.conto,v:"Spesa dal telefono: "+(s.nota||s.categoria),i:-s.importo,g:"Spese dal telefono"});
+  const cand=ev.filter(e=>e.g==="Spese correnti"&&e.c===s.conto&&e.d>=d&&e.i<0).sort((a,b)=>a.d<b.d?-1:1)[0];
+  if(cand)cand.i+=Math.min(s.importo,-cand.i);
+ }
+ const per={};for(const e of ev)((per[e.d]=per[e.d]||[]).push(e));
+ const date=[],bal={},tot=[];D.conti.forEach(c=>bal[c]=[]);
+ const cur={...D.saldi};
+ for(let d=D.oggi;d<=D.fine;d=aggiungi(d,1)){
+  for(const e of per[d]||[])cur[e.c]=(cur[e.c]||0)+e.i;
+  date.push(d);let t=0;for(const c of D.conti){bal[c].push(cur[c]);t+=cur[c]}tot.push(t);
+ }
+ return{date,bal,tot,ev};
+}
+function indiceOggi(P){const t=oggiIso();let i=P.date.findIndex(d=>d>=t);return i<0?P.date.length-1:i}
+function prossimoStipendio(P){const t=oggiIso();return P.ev.filter(e=>e.g==="Stipendio"&&e.v.startsWith("Stipendio base")&&e.d>t).sort((a,b)=>a.d<b.d?-1:1)[0]}
+function margine(P){
+ const i0=indiceOggi(P),st=prossimoStipendio(P);
+ const fine=st?st.d:P.date[P.date.length-1];
+ const pers=P.date.map((_,k)=>(P.bal["BancoPosta"]?.[k]||0)+(P.bal["PostePay"]?.[k]||0));
+ let min=Infinity,quando=null;
+ for(let k=i0;k<P.date.length&&P.date[k]<fine;k++){if(pers[k]<min){min=pers[k];quando=P.date[k]}}
+ return{min,quando,fine,giorni:Math.max(1,diff(oggiIso(),fine)),st};
+}
+
+/* ---------- schermate ---------- */
+const V=$("v");
+function vuoto(msg){
+ V.innerHTML=`<div class="card"><b>📦 Apri il pacchetto dal PC</b>
+ <p class="mut">${msg||"Sul PC, in Cash Radar → scheda Telefono, crea il pacchetto e mandalo per mail. Qui scegli il file ricevuto."}</p>
+ <input type="file" id="file"><div id="pwbox" class="hide"><label>Password del pacchetto</label><input id="pw" type="password" autocomplete="off">
+ <button class="pri" id="apri">Apri</button></div><div id="err" class="neg" style="margin-top:8px"></div></div>`;
+ $("file").addEventListener("change",async e=>{
+  const f=e.target.files[0];if(!f)return;
+  S.grezzo=await f.text();$("err").textContent="";
+  try{const r=await apriPacchetto(S.grezzo,null);if(r.ok)return avvia();$("pwbox").classList.remove("hide");$("pw").focus()}
+  catch(x){$("err").textContent=x.message}
+ });
+ $("apri").addEventListener("click",async()=>{
+  $("err").textContent="Controllo la password…";
+  try{await apriPacchetto(S.grezzo,$("pw").value);avvia()}catch(x){$("err").textContent=x.message}
+ });
+}
+function etaAvviso(){
+ const D=S.dati,g=diff(D.creato.slice(0,10),oggiIso());
+ return g>20?`<div class="card warn">⚠️ Il pacchetto ha ${g} giorni: i saldi sono vecchi. Aggiornalo dal PC.</div>`:"";
+}
+function vOggi(){
+ const D=S.dati,P=proietta(),i=indiceOggi(P),m=margine(P);
+ const sal=D.conti.map(c=>`<div><span class="mut">${c}</span><b class="${cl(P.bal[c][i])}">${E0(P.bal[c][i])}</b></div>`).join("");
+ const prossime=P.ev.filter(e=>e.d>=oggiIso()&&e.d<=aggiungi(oggiIso(),7)&&e.g!=="Spese correnti").sort((a,b)=>a.d<b.d?-1:1);
+ let margTxt;
+ if(m.min===Infinity)margTxt=`<div class="mut">Nessun dato fino al prossimo stipendio.</div>`;
+ else if(m.min<0)margTxt=`<div class="big neg">${E0(m.min)}</div><div>Scoperto previsto su BancoPosta + PostePay il <b>${dmy(m.quando)}</b>, prima dello stipendio${m.st?` del ${dmy(m.fine)}`:""}.</div>`;
+ else margTxt=`<div class="big pos">${E0(m.min/m.giorni)}<span class="mut" style="font-size:15px;font-weight:400"> al giorno</span></div>
+  <div>Margine libero fino allo stipendio${m.st?` del ${dmy(m.fine)}`:""}: <b>${E0(m.min)}</b> in ${m.giorni} giorni, oltre alle spese già previste.</div>`;
+ V.innerHTML=`${etaAvviso()}
+ <div class="card"><div class="mut">Saldi stimati a oggi</div><div class="sal" style="margin-top:6px">${sal}</div>
+  <div class="mut" style="margin-top:8px">Totale ${E0(P.tot[i])} · ultimi dati: ${D.conti.map(c=>c+" "+(D.ultimo_dato[c]?dm(D.ultimo_dato[c]):"mai")).join(", ")}</div></div>
+ <div class="card"><div class="mut">Quanto puoi spendere (scenario ${esc(S.scenario)})</div>${margTxt}</div>
+ <div class="card"><div class="mut">Prossimi 7 giorni</div>${prossime.map(e=>`<div class="li"><div class="t"><div>${esc(e.v)}</div><div class="mut">${dm(e.d)} · ${e.c}</div></div><b class="${cl(e.i)}">${E2(e.i)}</b></div>`).join("")||`<div class="mut">Niente di previsto.</div>`}</div>
+ ${(D.avvisi||[]).map(a=>`<div class="card warn">${esc(a)}</div>`).join("")}
+ <div class="mut" style="text-align:center">Pacchetto del ${dmy(D.creato.slice(0,10))} · stime, non saldi ufficiali</div>`;
+}
+function grafico(P,conti){
+ const W=340,H=190,pad=34,serie=conti.map(c=>c==="Totale"?P.tot:P.bal[c]);
+ let lo=Math.min(0,...serie.map(s=>Math.min(...s))),hi=Math.max(0,...serie.map(s=>Math.max(...s)));
+ if(hi===lo)hi=lo+1;
+ const x=k=>pad+(W-pad-6)*k/(P.date.length-1),y=v=>H-22-(H-34)*(v-lo)/(hi-lo);
+ const col={Totale:"#2563eb",BancoPosta:"#f2994a",Fineco:"#27ae60",PostePay:"#9b51e0"};
+ const pass=Math.max(1,Math.floor(P.date.length/200));
+ let svg=`<svg viewBox="0 0 ${W} ${H}"><line x1="${pad}" x2="${W-6}" y1="${y(0)}" y2="${y(0)}" stroke="#ef4444" stroke-dasharray="4 3"/>`;
+ conti.forEach((c,j)=>{const pts=[];for(let k=0;k<P.date.length;k+=pass)pts.push(x(k).toFixed(1)+","+y(serie[j][k]).toFixed(1));
+  pts.push(x(P.date.length-1).toFixed(1)+","+y(serie[j][P.date.length-1]).toFixed(1));
+  svg+=`<polyline fill="none" stroke="${col[c]}" stroke-width="${c==="Totale"?2.6:1.5}" points="${pts.join(" ")}"/>`});
+ svg+=`<text x="2" y="${y(hi)+4}" font-size="9" fill="#64748b">${E0(hi)}</text><text x="2" y="${y(lo)}" font-size="9" fill="#64748b">${E0(lo)}</text>
+ <text x="${pad}" y="${H-6}" font-size="9" fill="#64748b">${dm(P.date[0])}</text><text x="${W-6}" y="${H-6}" font-size="9" text-anchor="end" fill="#64748b">${dm(P.date[P.date.length-1])}</text></svg>`;
+ return svg;
+}
+function vPiano(){
+ const D=S.dati,P=proietta(),i0=indiceOggi(P);
+ const tot=P.tot.slice(i0);let mi=0;tot.forEach((v,k)=>{if(v<tot[mi])mi=k});
+ const neg=tot.findIndex(v=>v<0);
+ const sel=Object.keys(D.scenari).map(n=>`<option ${n===S.scenario?"selected":""}>${esc(n)}</option>`).join("");
+ V.innerHTML=`${etaAvviso()}<div class="card"><label style="margin-top:0">Variabile atteso</label><select id="scen">${sel}</select>
+ <div style="margin-top:10px">${grafico({...P,date:P.date.slice(i0),tot:tot,bal:Object.fromEntries(D.conti.map(c=>[c,P.bal[c].slice(i0)]))},["Totale",...D.conti.filter(c=>c!=="PostePay"||P.bal[c].some(v=>v!==0))])}</div>
+ <div class="mut">Blu = totale · arancione BancoPosta · verde Fineco</div></div>
+ <div class="card"><div class="li"><span>Punto più basso (totale)</span><b class="${cl(tot[mi])}">${E0(tot[mi])} · ${dm(P.date[i0+mi])}</b></div>
+ <div class="li"><span>Primo giorno sotto zero</span><b>${neg<0?"mai":dmy(P.date[i0+neg])}</b></div>
+ <div class="li"><span>Saldo al ${dm(P.date[P.date.length-1])}</span><b class="${cl(tot[tot.length-1])}">${E0(tot[tot.length-1])}</b></div></div>`;
+ $("scen").addEventListener("change",e=>{S.scenario=e.target.value;vPiano()});
+}
+function vScad(){
+ const P=proietta(),t=oggiIso(),fino=aggiungi(t,60);
+ const ev=P.ev.filter(e=>e.d>=t&&e.d<=fino&&e.g!=="Spese correnti").sort((a,b)=>a.d<b.d?-1:a.d>b.d?1:a.c<b.c?-1:1);
+ const sett=P.ev.filter(e=>e.g==="Spese correnti"&&e.i<0&&e.c!=="Fineco");
+ V.innerHTML=`${etaAvviso()}<div class="card"><div class="mut">Prossimi 60 giorni</div>${ev.map(e=>`<div class="li"><div class="t"><div>${esc(e.v)}</div><div class="mut">${dmy(e.d)} · ${e.c}<span class="tag">${esc(e.g)}</span></div></div><b class="${cl(e.i)}">${E2(e.i)}</b></div>`).join("")||`<div class="mut">Niente di previsto.</div>`}</div>
+ ${sett.length?`<div class="card mut">Oltre a queste, il piano conta una spesa settimanale stimata di circa ${E0(-sett[0].i)} sul BancoPosta.</div>`:""}`;
+}
+
+/* ---------- spese inserite dal telefono ---------- */
+const nuovoId=()=>"t"+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+async function salvaSpese(){await kvSet("spese",S.spese)}
+function vSpese(){
+ const D=S.dati,ric=new Set(D.ricevute||[]);
+ const cat=(D.categorie||["Altro"]).map(c=>`<option>${esc(c)}</option>`).join("");
+ const conti=D.conti.map(c=>`<option>${c}</option>`).join("");
+ const lista=[...S.spese].sort((a,b)=>a.data<b.data?1:-1).map(s=>{
+  const st=ric.has(s.id)?"nel PC":s.inviata?"inviata":"da inviare";
+  return `<div class="li"><div class="t"><div>${esc(s.nota||s.categoria)} <span class="tag">${st}</span></div><div class="mut">${dm(s.data)} · ${s.conto} · ${esc(s.categoria)}</div></div>
+  <div style="text-align:right"><b>${E2(-s.importo)}</b>${st==="nel PC"?"":`<br><button class="sec" data-del="${s.id}" style="padding:2px 8px;font-size:12px">🗑</button>`}</div></div>`}).join("");
+ const daInv=S.spese.filter(s=>!ric.has(s.id)).length;
+ V.innerHTML=`<div class="card"><b>Spesa con carta o conto</b>
+ <div class="row"><div><label>Importo (€)</label><input id="s-i" type="text" inputmode="decimal" placeholder="0,00" autocomplete="off"></div>
+ <div><label>Conto</label><select id="s-c">${conti}</select></div></div>
+ <div class="row"><div><label>Categoria</label><select id="s-k">${cat}</select></div><div><label>Data</label><input id="s-d" type="date" value="${oggiIso()}"></div></div>
+ <label>Nota (facoltativa)</label><input id="s-n" placeholder="Es. pranzo, benzina…"><button class="pri" id="s-ok">Salva spesa</button>
+ <div class="mut" id="s-m" style="margin-top:6px"></div></div>
+ <div class="card"><button class="pri" id="s-invia" style="margin-top:0">📧 Invia al PC (${daInv})</button><div class="mut" id="s-r" style="margin-top:6px">Le spese contano subito nel margine di Oggi. Mandale al PC prima di creare un nuovo pacchetto.</div></div>
+ <div class="card">${lista||`<div class="mut">Nessuna spesa inserita.</div>`}</div>`;
+ $("s-ok").addEventListener("click",async()=>{
+  const i=parseFloat(String($("s-i").value).replace(",","."));
+  if(!(i>0)){$("s-m").textContent="Scrivi l'importo.";return}
+  S.spese.push({id:nuovoId(),data:$("s-d").value||oggiIso(),conto:$("s-c").value,importo:Math.round(i*100)/100,categoria:$("s-k").value,nota:$("s-n").value.trim(),inviata:false});
+  await salvaSpese();vSpese();
+ });
+ V.querySelectorAll("[data-del]").forEach(b=>b.addEventListener("click",async()=>{
+  if(!confirm("Eliminare questa spesa?"))return;S.spese=S.spese.filter(s=>s.id!==b.dataset.del);await salvaSpese();vSpese()}));
+ $("s-invia").addEventListener("click",inviaAlPc);
+}
+async function inviaAlPc(){
+ const ric=new Set(S.dati.ricevute||[]),lista=S.spese.filter(s=>!ric.has(s.id));
+ const r=$("s-r");
+ if(!lista.length){r.textContent="Nessuna spesa da inviare.";return}
+ const key=await kvGet("chiave"),sale=await kvGet("sale"),iter=await kvGet("iter")||600000;
+ const testo=await cifra({v:1,tipo:"spese",creato:new Date().toISOString(),spese:lista.map(({id,data,conto,importo,categoria,nota})=>({id,data,conto,importo,categoria,nota}))},key,sale,iter);
+ const nome=`cashradar_spese_${oggiIso()}.crp`,o=imp();
+ if(o.url&&o.chiave){
+  r.textContent="Invio…";
+  try{
+   const res=await fetch(o.url,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify({chiave:o.chiave,oggetto:`Cash Radar – spese dal telefono (${lista.length})`,testo:"File cifrato: importalo in Cash Radar sul PC (scheda Telefono) con la password del pacchetto.",foto:[{nome,tipo:"application/octet-stream",base64:b64e(new TextEncoder().encode(testo))}]})});
+   const j=await res.json();if(!j.ok)throw new Error(j.errore||"errore");
+   lista.forEach(s=>s.inviata=true);await salvaSpese();r.textContent="✅ Mail inviata.";return setTimeout(vSpese,900);
+  }catch(e){r.textContent="❌ Mail non partita ("+(e.message||e)+"). Provo con la condivisione."}
+ }
+ const f=new File([testo],nome,{type:"application/octet-stream"});
+ try{if(navigator.canShare&&navigator.canShare({files:[f]})){await navigator.share({files:[f],title:"Cash Radar – spese"});lista.forEach(s=>s.inviata=true);await salvaSpese();return vSpese()}}catch(e){if(e.name==="AbortError")return}
+ const a=document.createElement("a");a.href=URL.createObjectURL(f);a.download=nome;a.click();
+ lista.forEach(s=>s.inviata=true);await salvaSpese();r.textContent="File scaricato: portalo sul PC.";
+}
+
+/* ---------- impostazioni ---------- */
+function vImp(){
+ const o=imp();
+ V.innerHTML=`<div class="card"><b>Postino per le mail</b><p class="mut">Serve per mandare le spese al PC senza passaggi. Sono salvati solo su questo telefono.</p>
+ <label>Link del postino (/exec)</label><input id="i-u" type="url" value="${esc(o.url||"")}"><label>Chiave segreta</label><input id="i-k" type="password" value="${esc(o.chiave||"")}">
+ <button class="sec" id="i-nota" style="margin-top:10px">Usa quelli di Note Spese</button>
+ <button class="pri" id="i-s">Salva</button><div class="mut" id="i-m" style="margin-top:6px"></div></div>
+ <div class="card"><b>Pacchetto</b><p class="mut">${S.dati?`Del ${dmy(S.dati.creato.slice(0,10))}.`:"Nessun pacchetto aperto."}</p>
+ <button class="sec" id="i-nuovo">📦 Apri un nuovo pacchetto</button></div>
+ <div class="card"><b>Sicurezza</b><p class="mut">I dati sono cifrati nel pacchetto; sul telefono l'app resta aperta con la chiave già inserita, quindi protetta dal blocco del telefono. Se la cancelli dal telefono, perdi le spese non ancora inviate.</p>
+ <button class="sec neg" id="i-del">🗑 Cancella tutti i dati da questo telefono</button></div>`;
+ $("i-s").addEventListener("click",()=>{salvaImp({url:$("i-u").value.trim(),chiave:$("i-k").value.trim()});$("i-m").textContent="Salvato."});
+ $("i-nota").addEventListener("click",()=>{try{const n=JSON.parse(localStorage.getItem("imp")||"{}");if(n.url&&n.chiave){$("i-u").value=n.url;$("i-k").value=n.chiave;$("i-m").textContent="Presi da Note Spese: premi Salva."}else $("i-m").textContent="In Note Spese non c'è ancora il postino."}catch(e){$("i-m").textContent="Non riesco a leggerli."}});
+ $("i-nuovo").addEventListener("click",()=>vuoto());
+ $("i-del").addEventListener("click",async()=>{if(!confirm("Cancello pacchetto, chiave e spese da questo telefono?"))return;
+  for(const k of ["pacchetto","chiave","sale","iter","spese"])await kvDel(k);S.dati=null;S.spese=[];vuoto()});
+}
+
+/* ---------- avvio e navigazione ---------- */
+function mostra(v){
+ S.vista=v;document.querySelectorAll("nav button").forEach(b=>b.classList.toggle("on",b.dataset.v===v));
+ if(!S.dati&&v!=="imp")return vuoto();
+ ({oggi:vOggi,piano:vPiano,scad:vScad,spese:vSpese,imp:vImp})[v]();
+}
+function avvia(){mostra(S.vista)}
+document.querySelectorAll("nav button").forEach(b=>b.addEventListener("click",()=>mostra(b.dataset.v)));
+(async()=>{
+ await apriDb();S.spese=(await kvGet("spese"))||[];
+ const txt=await kvGet("pacchetto");
+ if(txt){try{await apriPacchetto(txt,null)}catch(e){}}
+ avvia();
+ if("serviceWorker"in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});
+})();
+</script>
+</body>
+</html>
